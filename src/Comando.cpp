@@ -80,7 +80,7 @@ int Comando::executa() {
 
         std::string cmd;
         if (windows)
-            cmd = "isql.exe -m -i \"" + arqSql + "\" -user " + usuario + " -password " + senha + " " + caminhoBD;
+            cmd = "isql.exe -b -m -i  \"" + arqSql + "\" -user " + usuario + " -password " + senha + " " + caminhoBD;
         else
             cmd = "/$FB_HOME/bin/isql -m -i \"" + arqSql + "\" -user " + usuario + " -password " + senha + " " + caminhoBD;
         cmd += " >\"" + arqSaida + "\" 2>\"" + arqErro + "\"";
@@ -91,43 +91,70 @@ int Comando::executa() {
         if (status != -1 && WIFEXITED(status)) codRetornoProcesso = WEXITSTATUS(status);
 #endif
 
-        dormir(delayComando);
+        // Espera o arquivo de saida aparecer e parar de crescer: o cmd.exe
+        // pode devolver o controle antes de o buffer do isql descer ao disco.
+        for (int tentativa = 0; tentativa < 20; ++tentativa) {
+            std::error_code ecTam;
+            const auto tam1 = fs::exists(arqSaida, ecTam)
+                                  ? static_cast<long long>(fs::file_size(arqSaida, ecTam))
+                                  : 0LL;
+            dormir(100);
+            const auto tam2 = fs::exists(arqSaida, ecTam)
+                                  ? static_cast<long long>(fs::file_size(arqSaida, ecTam))
+                                  : 0LL;
+            if (tam1 == tam2 && tentativa > 0) break;
+        }
 
         const std::string msgErro = lerConcatenado(arqErro);
         const std::string msgSaida = lerConcatenado(arqSaida);
 
-        msgRetorno = msgErro;
+        // O isql do Firebird retorna 0 mesmo quando o comando falha, entao o
+        // codigo de retorno do processo nao serve para detectar erro: o que
+        // existe para ler e o texto que ele escreveu.
+        std::string msgTudo = msgErro;
         if (!msgSaida.empty()) {
+            if (!msgTudo.empty()) msgTudo += "\n";
+            msgTudo += msgSaida;
+        }
+        msgRetorno = msgTudo;
+
+        const std::string chave = "SQLCODE = ";
+        const auto pos = msgTudo.find(chave);
+        if (pos != std::string::npos && pos > 0) {
             std::string sqlcode;
-            const std::string chave = "SQLCODE = ";
-            const auto pos = msgSaida.find(chave);
-            if (pos != std::string::npos && pos > 0) {  // Java: indexOf > 0
-                for (size_t i = pos + chave.size(); i + 1 < msgSaida.size(); ++i) {
-                    const char c = msgSaida[i];
-                    if (c == '-') sqlcode += c;
-                    else if (std::isdigit(static_cast<unsigned char>(c))) sqlcode += c;
-                    else break;
+            for (size_t i = pos + chave.size(); i + 1 < msgTudo.size(); ++i) {
+                const char c = msgTudo[i];
+                if (c == '-') {
+                    sqlcode += c;
+                } else {
+                    if (!std::isdigit(static_cast<unsigned char>(c))) break;
+                    sqlcode += c;
                 }
             }
-            try {
-                size_t usados = 0;
-                const int valor = std::stoi(sqlcode, &usados);
-                if (usados != sqlcode.size()) throw std::invalid_argument(sqlcode);
-                codRetorno = valor;
-            } catch (const std::exception&) {
-                std::cout << "Erro ao transformar o SQLCODE do retorno em numero !" << std::endl;
+            if (!sqlcode.empty() && sqlcode != "-") {
+                try {
+                    size_t usados = 0;
+                    const int valor = std::stoi(sqlcode, &usados);
+                    if (usados == sqlcode.size()) codRetorno = valor;
+                } catch (const std::exception&) {
+                    std::cout << "Erro ao transformar o SQLCODE do retorno em numero !"
+                              << std::endl;
+                }
             }
-            msgRetorno = msgSaida;
         }
 
         fs::remove(arqSql, ec);
         fs::remove(arqSaida, ec);
         fs::remove(arqErro, ec);
 
-        codRetorno = msgSaida.empty() ? codRetornoProcesso : codRetorno;
+if (codRetornoProcesso != 0)
+            codRetorno = codRetornoProcesso;
+        else
+            codRetorno = msgSaida.empty() ? codRetornoProcesso : codRetorno;
+
         return codRetorno;
-    } catch (const std::exception& e) {
-        std::cerr << e.what() << std::endl;
-    }
-    return 0;
-}
+    } catch (const std::exception& e) { {
+                std::cerr << e.what() << std::endl;
+            }
+            return 0;
+}};

@@ -4,4 +4,4 @@ build/
 *.obj
 .vs/
 CMakeFiles/
-CMakeCache.txt
+*.txt
