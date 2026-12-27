@@ -8,6 +8,7 @@ add_executable(AtualizaFB
     src/main.cpp
     src/Comando.cpp
     src/ScriptAtualizacao.cpp
+    src/Versao.cpp
 )
 
 if(MINGW)

@@ -1,4 +1,4 @@
-// Comando.cpp - porte fiel de org.soma.util.Comando (Java).
+// Comando.cpp - executa SQL no Firebird 2.1 chamando o isql.
 #include "Comando.h"
 #include "Util.h"
 
@@ -23,11 +23,28 @@ std::string lerConcatenado(const std::string& caminho) {
     std::string linha, resultado;
     while (std::getline(in, linha)) {
         if (!linha.empty() && linha.back() == '\r') linha.pop_back();
-        resultado += linha;  // Java concatena readLine() sem quebra
+        resultado += linha;
     }
     return resultado;
 }
+
 void dormir(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+// Espera o arquivo aparecer e parar de crescer: o cmd.exe pode devolver o
+// controle antes de o buffer do isql descer ao disco.
+void esperaArquivo(const std::string& caminho) {
+    for (int tentativa = 0; tentativa < 20; ++tentativa) {
+        std::error_code ecTam;
+        const auto tam1 = fs::exists(caminho, ecTam)
+                              ? static_cast<long long>(fs::file_size(caminho, ecTam))
+                              : 0LL;
+        dormir(100);
+        const auto tam2 = fs::exists(caminho, ecTam)
+                              ? static_cast<long long>(fs::file_size(caminho, ecTam))
+                              : 0LL;
+        if (tam1 == tam2 && tentativa > 0) break;
+    }
+}
 }  // namespace
 
 Comando::Comando(const std::string& sql, int linha, const std::string& usuario,
@@ -72,7 +89,7 @@ int Comando::executa() {
 
         {
             std::ofstream out(arqSql, std::ios::binary | std::ios::trunc);
-            if (!out) return 0;  // Java devolve 0 em IOException
+            if (!out) return 0;
             out << codigoSql;
         }
 
@@ -80,9 +97,11 @@ int Comando::executa() {
 
         std::string cmd;
         if (windows)
-            cmd = "isql.exe -b -m -i  \"" + arqSql + "\" -user " + usuario + " -password " + senha + " " + caminhoBD;
+            cmd = "isql.exe -b -m -i \"" + arqSql + "\" -user " + usuario +
+                  " -password " + senha + " " + caminhoBD;
         else
-            cmd = "/$FB_HOME/bin/isql -m -i \"" + arqSql + "\" -user " + usuario + " -password " + senha + " " + caminhoBD;
+            cmd = "/$FB_HOME/bin/isql -b -m -i \"" + arqSql + "\" -user " + usuario +
+                  " -password " + senha + " " + caminhoBD;
         cmd += " >\"" + arqSaida + "\" 2>\"" + arqErro + "\"";
 
         int status = std::system(cmd.c_str());
@@ -91,26 +110,11 @@ int Comando::executa() {
         if (status != -1 && WIFEXITED(status)) codRetornoProcesso = WEXITSTATUS(status);
 #endif
 
-        // Espera o arquivo de saida aparecer e parar de crescer: o cmd.exe
-        // pode devolver o controle antes de o buffer do isql descer ao disco.
-        for (int tentativa = 0; tentativa < 20; ++tentativa) {
-            std::error_code ecTam;
-            const auto tam1 = fs::exists(arqSaida, ecTam)
-                                  ? static_cast<long long>(fs::file_size(arqSaida, ecTam))
-                                  : 0LL;
-            dormir(100);
-            const auto tam2 = fs::exists(arqSaida, ecTam)
-                                  ? static_cast<long long>(fs::file_size(arqSaida, ecTam))
-                                  : 0LL;
-            if (tam1 == tam2 && tentativa > 0) break;
-        }
+        esperaArquivo(arqSaida);
 
         const std::string msgErro = lerConcatenado(arqErro);
         const std::string msgSaida = lerConcatenado(arqSaida);
 
-        // O isql do Firebird retorna 0 mesmo quando o comando falha, entao o
-        // codigo de retorno do processo nao serve para detectar erro: o que
-        // existe para ler e o texto que ele escreveu.
         std::string msgTudo = msgErro;
         if (!msgSaida.empty()) {
             if (!msgTudo.empty()) msgTudo += "\n";
@@ -147,14 +151,82 @@ int Comando::executa() {
         fs::remove(arqSaida, ec);
         fs::remove(arqErro, ec);
 
-if (codRetornoProcesso != 0)
+        if (codRetornoProcesso != 0)
             codRetorno = codRetornoProcesso;
         else
             codRetorno = msgSaida.empty() ? codRetornoProcesso : codRetorno;
 
         return codRetorno;
-    } catch (const std::exception& e) { {
-                std::cerr << e.what() << std::endl;
-            }
-            return 0;
-}};
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << std::endl;
+    }
+    return 0;
+}
+
+std::vector<std::string> Comando::executaConsulta() {
+    const bool windows = util::paraMaiusculas(osName).find("WINDOWS") != std::string::npos;
+    const std::string dir = windows ? "C:\\temp" : "/tmp";
+    const std::string sep = windows ? "\\" : "/";
+    const std::string arqSql = dir + sep + "sqltemp.sql";
+    const std::string arqRes = dir + sep + "sqltemp.result";
+    const std::string arqErro = dir + sep + "sqltemp.err";
+
+    std::vector<std::string> linhas;
+
+    try {
+        std::error_code ec;
+        if (!fs::exists(dir) && !fs::create_directory(dir, ec))
+            std::cout << "ERRO AO CRIAR DIRETORIO TEMPORARIO ! (" << dir << ")" << std::endl;
+
+        // O isql com -o ACRESCENTA ao arquivo: apagar antes e obrigatorio,
+        // senao a leitura traria resultado de execucoes anteriores.
+        fs::remove(arqRes, ec);
+        fs::remove(arqErro, ec);
+
+        // Grava o SQL garantindo que o comando termina em ';' e com quebra de
+        // linha: sem o ';' o isql responde "Expected end of statement".
+        {
+            std::ofstream out(arqSql, std::ios::binary | std::ios::trunc);
+            if (!out) return linhas;
+            std::string sql = codigoSql;
+            if (util::trimJava(sql).find(';') == std::string::npos) sql += ";";
+            if (sql.empty() || sql.back() != '\n') sql += "\n";
+            out << sql;
+        }
+
+        dormir(delayComando);
+
+        std::string cmd;
+        if (windows)
+            cmd = "isql.exe -b -m -i \"" + arqSql + "\" -o \"" + arqRes + "\" -user " +
+                  usuario + " -password " + senha + " " + caminhoBD;
+        else
+            cmd = "/$FB_HOME/bin/isql -b -m -i \"" + arqSql + "\" -o \"" + arqRes +
+                  "\" -user " + usuario + " -password " + senha + " " + caminhoBD;
+        cmd += " 2>\"" + arqErro + "\"";
+
+        std::system(cmd.c_str());
+
+        esperaArquivo(arqRes);
+
+        msgRetorno = lerConcatenado(arqErro);
+
+        // Le todas as linhas nao vazias, sem filtrar cabecalho. Quem interpreta
+        // o resultado escolhe a linha que e dado (comeca com digito).
+        std::ifstream in(arqRes);
+        std::string linha;
+        while (std::getline(in, linha)) {
+            if (!linha.empty() && linha.back() == '\r') linha.pop_back();
+            const std::string t = util::trimJava(linha);
+            if (t.empty()) continue;
+            linhas.push_back(t);
+        }
+
+        fs::remove(arqSql, ec);
+        fs::remove(arqRes, ec);
+        fs::remove(arqErro, ec);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << std::endl;
+    }
+    return linhas;
+}

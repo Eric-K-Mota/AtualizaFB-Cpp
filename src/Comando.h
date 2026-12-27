@@ -1,7 +1,8 @@
-// Comando.h - porte fiel de org.soma.util.Comando (Java).
+// Comando.h - executa um comando SQL via isql do Firebird.
 #pragma once
 
 #include <string>
+#include <vector>
 
 class Comando {
 public:
@@ -10,10 +11,15 @@ public:
     Comando(const std::string& sql, int linha, const std::string& usuario,
             const std::string& senha, const std::string& caminhoBD, int delay);
 
-    // Executa via isql. Retorna o SQLCODE lido da saida ou o codigo de saida do processo.
+    // Executa via isql. Retorna o codigo de saida do processo (com -b, o isql
+    // devolve diferente de zero no primeiro erro).
     int executa();
 
-    // Na versao Java sempre retornam false. Mantidos iguais.
+    // Executa uma CONSULTA e devolve as linhas do resultado, sem cabecalho.
+    // Usa a opcao -o do isql para gravar o resultado em arquivo.
+    // Devolve vetor vazio se nao houver resultado ou se houver erro.
+    std::vector<std::string> executaConsulta();
+
     bool commit() { return false; }
     bool rollback() { return false; }
 
