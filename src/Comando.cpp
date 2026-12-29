@@ -95,14 +95,10 @@ int Comando::executa() {
 
         dormir(delayComando);
 
-        std::string cmd;
-        if (windows)
-            cmd = "isql.exe -b -m -i \"" + arqSql + "\" -user " + usuario +
-                  " -password " + senha + " " + caminhoBD;
-        else
-            cmd = "/$FB_HOME/bin/isql -b -m -i \"" + arqSql + "\" -user " + usuario +
-                  " -password " + senha + " " + caminhoBD;
-        cmd += " >\"" + arqSaida + "\" 2>\"" + arqErro + "\"";
+
+        const std::string programa = windows ? "isql.exe" : "isql";
+        std::string cmd = programa + " -b -m -i \"" + arqSql + "\" -user " + usuario +
+                          " -password " + senha + " " + caminhoBD;
 
         int status = std::system(cmd.c_str());
         int codRetornoProcesso = status;
@@ -196,13 +192,10 @@ std::vector<std::string> Comando::executaConsulta() {
 
         dormir(delayComando);
 
-        std::string cmd;
-        if (windows)
-            cmd = "isql.exe -b -m -i \"" + arqSql + "\" -o \"" + arqRes + "\" -user " +
-                  usuario + " -password " + senha + " " + caminhoBD;
-        else
-            cmd = "/$FB_HOME/bin/isql -b -m -i \"" + arqSql + "\" -o \"" + arqRes +
-                  "\" -user " + usuario + " -password " + senha + " " + caminhoBD;
+        const std::string programa = windows ? "isql.exe" : "isql";
+        std::string cmd = programa + " -b -m -i \"" + arqSql + "\" -o \"" + arqRes +
+                          "\" -user " + usuario + " -password " + senha + " " + caminhoBD;
+
         cmd += " 2>\"" + arqErro + "\"";
 
         std::system(cmd.c_str());
